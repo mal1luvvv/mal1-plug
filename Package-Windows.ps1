@@ -6,8 +6,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$bundleName = 'AutoMaster Assistant.vst3'
-$programName = 'AutoMaster Assistant.exe'
+$bundleName = 'MAL1 MASTER.vst3'
+$programName = 'MAL1 MASTER.exe'
 $bundle = (Resolve-Path -LiteralPath (Join-Path $ReleasePath "VST3\$bundleName")).Path
 $program = (Resolve-Path -LiteralPath (Join-Path $ReleasePath "Standalone\$programName")).Path
 $archiveFile = [IO.Path]::GetFullPath($ArchivePath)

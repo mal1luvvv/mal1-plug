@@ -38,14 +38,15 @@ if ([string]::IsNullOrWhiteSpace($RepositoryUrl)) {
 }
 $gitPath = (Get-Command git.exe -CommandType Application -TotalCount 1).Source
 $projectRoot = (Resolve-Path -LiteralPath $PSScriptRoot).Path
-$workflowPath = '.github/workflows/build-windows.yml'
+$workflowPath = '.github/workflows/build.yml'
+$legacyWorkflow = '.github/workflows/build-windows.yml'
 $builderPath = 'Build-Windows.ps1'
 
 $workflow = Get-Content -LiteralPath (Join-Path $projectRoot $workflowPath) -Raw
 $builder = Get-Content -LiteralPath (Join-Path $projectRoot $builderPath) -Raw
-if (-not $workflow.TrimStart().StartsWith('name: Build Windows x64') -or
+if (-not $workflow.TrimStart().StartsWith('name: Build MAL1 MASTER Windows x64') -or
     -not $builder.TrimStart().StartsWith('[CmdletBinding()]')) {
-    throw 'Extract a fresh copy of the complete AutoMaster archive before running this script.'
+    throw 'Extract a fresh copy of the complete MAL1 MASTER archive before running this script.'
 }
 
 $projectFiles = @(
@@ -89,7 +90,13 @@ try {
     }
 
     # Work in the Git index. Windows never has to check out the mistyped name.
-    [void](Invoke-RepositoryGit -Arguments @('-c', 'core.protectNTFS=false', 'update-index', '--force-remove', '--', "$workflowPath."))
+    [void](Invoke-RepositoryGit -Arguments @('-c', 'core.protectNTFS=false', 'update-index', '--force-remove', '--', "$workflowPath.", "$legacyWorkflow."))
+    if (@(Invoke-RepositoryGit -Arguments @('ls-files', '--', $legacyWorkflow)).Count -gt 0) {
+        $previousWorkflow = (Invoke-RepositoryGit -Arguments @('show', ":$legacyWorkflow")) -join "`n"
+        if ($previousWorkflow.StartsWith('name: Build Windows x64') -and $previousWorkflow.Contains('.\Build-Windows.ps1')) {
+            [void](Invoke-RepositoryGit -Arguments @('update-index', '--force-remove', '--', $legacyWorkflow))
+        }
+    }
     foreach ($relative in $projectFiles) {
         $source = (Resolve-Path -LiteralPath (Join-Path $projectRoot $relative)).Path
         $object = (Invoke-RepositoryGit -Arguments @('hash-object', '-w', '--no-filters', '--', $source)).Trim()
@@ -100,7 +107,7 @@ try {
     $authorName = & $gitPath -C $clone config --get user.name
     $authorEmail = & $gitPath -C $clone config --get user.email
     if ([string]::IsNullOrWhiteSpace($authorName) -or [string]::IsNullOrWhiteSpace($authorEmail)) {
-        $ident = @('-c', 'user.name=AutoMaster build setup', '-c', 'user.email=automaster-build@users.noreply.github.com')
+        $ident = @('-c', 'user.name=MAL1 MASTER build setup', '-c', 'user.email=automaster-build@users.noreply.github.com')
     }
     $tree = (Invoke-RepositoryGit -Arguments @('write-tree')).Trim()
     $expectedWorkflow = (Invoke-RepositoryGit -Arguments @('rev-parse', "${tree}:$workflowPath")).Trim()
@@ -109,7 +116,7 @@ try {
         throw 'The verified workflow path is missing or the mistyped workflow remains.'
     }
 
-    $commitArguments = $ident + @('commit-tree', $tree, '-m', 'Set up AutoMaster Windows build')
+    $commitArguments = $ident + @('commit-tree', $tree, '-m', 'Update MAL1 MASTER and Windows build')
     if ($headExitCode -eq 0) { $commitArguments += @('-p', $parentCommit) }
     $commit = (Invoke-RepositoryGit -Arguments $commitArguments).Trim()
     [void](Invoke-RepositoryGit -Arguments @('push', 'origin', "${commit}:refs/heads/$branch"))

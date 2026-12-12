@@ -1,19 +1,19 @@
-AutoMaster Assistant · сборка Windows x64 через GitHub Actions
+MAL1 MASTER · сборка Windows x64 через GitHub Actions
 
-1. Распаковать исходный ZIP целиком и запустить START-GITHUB-BUILD.cmd.
+1. Распаковать исходный ZIP целиком. Для mal1-plug запустить START-MAL1-PLUG.cmd,
+   для другого репозитория запустить START-GITHUB-BUILD.cmd.
 2. Вставить HTTPS-ссылку на репозиторий или страницу ветки GitHub, например
    https://github.com/OWNER/REPOSITORY/tree/main. Если Git предложит вход,
    пройти его в браузере. Для отправки нужен Git for Windows.
-3. Скрипт отправит один коммит в основную ветку, восстановит Build-Windows.ps1
-   и добавит .github/workflows/build-windows.yml. Ошибочное имя .yml. удаляется
-   из коммита, остальные файлы репозитория сохраняются.
-   Этот push запускает Build Windows x64. Адрес вкладки Actions появится в окне.
+3. Скрипт обновит файлы проекта в основной ветке, включая
+   .github/workflows/build.yml. Этот push запускает Build MAL1 MASTER Windows x64.
+   Адрес вкладки Actions появится в окне.
 4. После успешного запуска открыть его страницу в Actions и скачать
-   AutoMaster-Assistant-Windows-x64.zip в разделе Artifacts.
-   Внутри будут AutoMaster Assistant.vst3, AutoMaster Assistant.exe и чек-лист.
-   AutoMaster-Editor-Previews содержит снимки нативного окна JUCE
+   MAL1-MASTER-Windows-x64.zip в разделе Artifacts.
+   Внутри будут MAL1 MASTER.vst3, MAL1 MASTER.exe и чек-лист.
+   MAL1-MASTER-Editor-Previews содержит снимки нативного окна JUCE
    в пустом состоянии и с результатами анализа тестового тона.
-5. Распаковать ZIP и перенести папку AutoMaster Assistant.vst3 целиком в
+5. Распаковать ZIP и перенести папку MAL1 MASTER.vst3 целиком в
    C:\Program Files\Common Files\VST3. Запустить рескан в FL Studio.
    Порядок проверки звука описан в FL-STUDIO-CHECKLIST.txt.
 
@@ -21,8 +21,8 @@ Workflow получает JUCE 7.0.12 из официального репози
 на Windows Server 2022 с Visual Studio 2022 и публикует ZIP после прохождения CTest.
 Три теста CTest проверяют DSP, задержку и сквозной звук, анализ и состояние.
 В случае ошибки откройте шаг сборки. Если CTest успел запуститься, его журналы
-будут доступны в артефакте AutoMaster-CTest-logs.
+будут доступны в артефакте MAL1-MASTER-CTest-logs.
 
-При ручной загрузке .github/workflows/build-windows.yml находится в корне
+При ручной загрузке .github/workflows/build.yml находится в корне
 репозитория по указанному пути, а Build-Windows.ps1 остаётся отдельным скриптом
-в корне. Запуск вручную доступен в Actions → Build Windows x64 → Run workflow.
+в корне. Запуск вручную доступен в Actions → Build MAL1 MASTER Windows x64 → Run workflow.

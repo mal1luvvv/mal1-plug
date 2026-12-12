@@ -202,6 +202,13 @@ double TruePeak::process(Frame sample) noexcept
 void Analyzer::prepare(double sampleRate, int channels) noexcept
 {
     rate = sampleRate;
+    dynamicsWindow = std::max(1, static_cast<int>(std::lround(0.1 * rate)));
+    const auto angle = 2.0 * pi * bassCrossoverHz / rate;
+    const auto cosine = std::cos(angle);
+    const auto alpha = std::sin(angle) / std::sqrt(2.0);
+    const auto a0 = 1.0 + alpha;
+    const auto b0 = (1.0 - cosine) / (2.0 * a0);
+    bassFilters.fill({ b0, 2.0 * b0, b0, -2.0 * cosine / a0, (1.0 - alpha) / a0 });
     channelCount = channels;
     loudness.prepare(rate, channels);
     truePeak.prepare(rate);
@@ -228,6 +235,16 @@ void Analyzer::start(int durationSeconds) noexcept
     position = captured = spectra = 0;
     peak = leftEnergy = rightEnergy = crossEnergy = 0.0;
     spectrumEnergy.fill(0.0);
+    for (auto& histogram : bandHistogram)
+        histogram.fill(0);
+    crestHistogram.fill(0);
+    levelHistogram.fill(0);
+    for (auto& filter : bassFilters)
+        filter.z1 = filter.z2 = 0.0;
+    bassEnergy = bassSideEnergy = 0.0;
+    spectralFrames = dynamicFrames = 0;
+    dynamicsPosition = 0;
+    windowPeak = windowEnergy = 0.0;
     loudness.reset();
     truePeak.reset();
     active = true;
@@ -248,9 +265,34 @@ bool Analyzer::process(Frame input) noexcept
 
     loudness.process(input);
     peak = std::max(peak, truePeak.process(input));
-    leftEnergy += input.left * input.left;
-    rightEnergy += input.right * input.right;
+    const auto leftPower = input.left * input.left;
+    const auto rightPower = input.right * input.right;
+    leftEnergy += leftPower;
+    rightEnergy += rightPower;
     crossEnergy += input.left * input.right;
+    // Учитываем фазу именно низа. Широкий верх не является причиной сужать бас.
+    const auto lowLeft = bassFilters[0].process(input.left);
+    const auto lowRight = bassFilters[1].process(input.right);
+    bassEnergy += lowLeft * lowLeft + lowRight * lowRight;
+    const auto lowDifference = lowLeft - lowRight;
+    bassSideEnergy += 0.5 * lowDifference * lowDifference;
+    windowEnergy += 0.5 * (leftPower + rightPower);
+    windowPeak = std::max({ windowPeak, std::abs(input.left), std::abs(input.right) });
+    if (++dynamicsPosition == dynamicsWindow)
+    {
+        const auto rms = std::sqrt(windowEnergy / dynamicsWindow);
+        if (toDecibels(rms) > -65.0)
+        {
+            const auto crestBin = static_cast<std::size_t>(std::lround(
+                std::clamp(toDecibels(windowPeak / rms), 0.0, 48.0)));
+            ++crestHistogram[crestBin];
+            const auto peakBin = std::lround(std::clamp(toDecibels(windowPeak), -80.0, 24.0)) + 80;
+            ++levelHistogram[static_cast<std::size_t>(peakBin)];
+            ++dynamicFrames;
+        }
+        dynamicsPosition = 0;
+        windowPeak = windowEnergy = 0.0;
+    }
     samples[position] = input;
     position = (position + 1) % fftSize;
     ++captured;
@@ -287,6 +329,36 @@ Measurement Analyzer::finish() noexcept
             if (power > 0.0)
                 result.spectrum[band] = std::max(meterFloor, 10.0 * std::log10(power));
         }
+    const auto percentile = [](const auto& histogram, std::uint32_t count, unsigned percent)
+    {
+        const auto rank = (count * percent + 99) / 100;
+        std::uint32_t cumulative = 0;
+        for (std::size_t bin = 0; bin < histogram.size(); ++bin)
+        {
+            cumulative += histogram[bin];
+            if (cumulative >= rank)
+                return static_cast<double>(bin);
+        }
+        return static_cast<double>(histogram.size() - 1);
+    };
+    result.beat.spectralFrames = spectralFrames;
+    result.beat.dynamicFrames = dynamicFrames;
+    if (spectralFrames > 0)
+        for (std::size_t band = 0; band < bandCount; ++band)
+            result.beat.typicalSpectrum[band] = percentile(bandHistogram[band], spectralFrames, 50) - 72.0;
+    if (dynamicFrames > 0)
+    {
+        result.beat.crest50 = percentile(crestHistogram, dynamicFrames, 50);
+        result.beat.crest90 = percentile(crestHistogram, dynamicFrames, 90);
+        result.beat.peak90 = percentile(levelHistogram, dynamicFrames, 90) - 80.0;
+    }
+    if (energy > 0.0 && dynamicFrames >= 8)
+    {
+        result.beat.bassEnergyShare = std::clamp(bassEnergy / energy, 0.0, 1.0);
+        if (bassEnergy > 0.0)
+            result.beat.bassSideShare = std::clamp(bassSideEnergy / bassEnergy, 0.0, 1.0);
+        result.beat.chainFeaturesValid = true;
+    }
     result.valid = result.loudness > -70.0 && spectra != 0;
     return result;
 }
@@ -321,6 +393,7 @@ void Analyzer::spectrumFrame() noexcept
     transform(rightFFT);
     const auto hzPerBin = rate / fftSize;
     const auto halfBand = std::exp2(1.0 / 6.0);
+    std::array<double, bandCount> frameEnergy {};
     // Суммируем мощности каналов, поэтому противофазный сигнал виден в спектре.
     for (std::size_t band = 0; band < bandCount; ++band)
     {
@@ -333,8 +406,21 @@ void Analyzer::spectrumFrame() noexcept
         {
             const auto weight = std::max(0.0, std::min(high, bin + 0.5) - std::max(low, bin - 0.5));
             const auto index = static_cast<std::size_t>(bin);
-            spectrumEnergy[band] += weight * (std::norm(leftFFT[index]) + std::norm(rightFFT[index]))
-                                  / (static_cast<double>(fftSize) * static_cast<double>(fftSize));
+            frameEnergy[band] += weight * (std::norm(leftFFT[index]) + std::norm(rightFFT[index]))
+                               / (static_cast<double>(fftSize) * static_cast<double>(fftSize));
+        }
+        spectrumEnergy[band] += frameEnergy[band];
+    }
+    // Нормируем каждый активный кадр отдельно: единичный громкий удар не задаёт тональный баланс.
+    const auto framePeak = *std::max_element(frameEnergy.begin(), frameEnergy.end());
+    if (framePeak > 1.0e-9)
+    {
+        ++spectralFrames;
+        for (std::size_t band = 0; band < bandCount; ++band)
+        {
+            const auto relative = 10.0 * std::log10(std::max(frameEnergy[band] / framePeak, 1.0e-8));
+            const auto bin = static_cast<std::size_t>(std::lround(std::clamp(relative, -72.0, 0.0))) + 72;
+            ++bandHistogram[band][bin];
         }
     }
     ++spectra;

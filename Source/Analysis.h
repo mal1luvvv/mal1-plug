@@ -3,6 +3,7 @@
 #include <array>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 
 namespace automaster
 {
@@ -26,6 +27,7 @@ struct Filter
 double toDecibels(double amplitude) noexcept;
 double toGain(double decibels) noexcept;
 double bandFrequency(std::size_t band) noexcept;
+constexpr double bassCrossoverHz = 120.0;
 
 class LoudnessMeter
 {
@@ -65,7 +67,18 @@ private:
 
 struct Measurement
 {
+    struct BeatFeatures
+    {
+        std::array<double, bandCount> typicalSpectrum {};
+        double crest50 = 0.0, crest90 = 0.0;
+        double peak90 = meterFloor;
+        double bassEnergyShare = 0.0, bassSideShare = 0.0;
+        std::uint32_t spectralFrames = 0, dynamicFrames = 0;
+        bool chainFeaturesValid = false;
+    };
+
     std::array<double, bandCount> spectrum {};
+    BeatFeatures beat;
     double loudness = meterFloor;
     double truePeak = meterFloor;
     double crest = 0.0;
@@ -98,10 +111,17 @@ private:
     std::array<double, fftSize> window {};
     std::array<std::size_t, fftSize> reversed {};
     std::array<double, bandCount> spectrumEnergy {};
+    std::array<std::array<std::uint32_t, 73>, bandCount> bandHistogram {};
+    std::array<std::uint32_t, 49> crestHistogram {};
+    std::array<std::uint32_t, 105> levelHistogram {};
+    std::array<Filter, 2> bassFilters {};
     double rate = 48000.0;
-    int channelCount = 2;
+    int channelCount = 2, dynamicsWindow = 1, dynamicsPosition = 0;
     std::size_t position = 0, captured = 0, requested = 0, spectra = 0;
     double peak = 0.0, leftEnergy = 0.0, rightEnergy = 0.0, crossEnergy = 0.0;
+    double windowPeak = 0.0, windowEnergy = 0.0;
+    double bassEnergy = 0.0, bassSideEnergy = 0.0;
+    std::uint32_t spectralFrames = 0, dynamicFrames = 0;
     bool active = false;
 };
 }

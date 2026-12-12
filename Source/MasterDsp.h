@@ -11,6 +11,7 @@ namespace automaster
 constexpr std::array<double, 10> eqFrequencies { 40, 63, 100, 160, 250, 500, 1000, 2500, 6000, 12000 };
 constexpr double limiterCeiling = -1.0;
 constexpr double defaultTarget = -9.0;
+constexpr int beatAiMode = 3;
 
 struct Reference
 {
@@ -25,10 +26,16 @@ struct Plan
     std::array<double, eqFrequencies.size()> eq {};
     double trim = 0.0, threshold = 0.0, ratio = 1.0, side = 0.0;
     double measuredLoudness = meterFloor, estimatedLoss = 0.0;
+    double attackMs = 12.0, releaseMs = 120.0;
+    double bassMono = 1.0, loudnessCeiling = 0.0;
     bool valid = false;
+
+    double outputTarget(double requested) const noexcept;
+    double makeupDb(double requested, double intensity) const noexcept;
 };
 
 Plan makePlan(const Measurement& measured, const Reference& target) noexcept;
+Plan makeBeatPlan(const Measurement& measured) noexcept;
 
 class Limiter
 {
@@ -75,6 +82,7 @@ private:
     double side = 0.0, sideGoal = 0.0, monoAmount = 0.0, monoGoal = 0.0;
     double mix = 0.0, mixGoal = 0.0, envelope = 0.0, engagement = 0.0;
     double attackCoeff = 0.0, releaseCoeff = 0.0, smoothing = 0.0, eqSmoothing = 0.0;
+    double appliedAttack = 12.0, appliedRelease = 120.0;
     double referenceInput = meterFloor, targetLevel = defaultTarget, makeupBaseline = 0.0;
     double calibration = 0.0, measuredSeconds = 0.0;
     int channels = 2, untilRefresh = 0;

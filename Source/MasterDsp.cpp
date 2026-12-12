@@ -44,7 +44,7 @@ Filter peakFilter(double frequency, double db, double rate) noexcept
 Filter sideHighPass(double rate) noexcept
 {
     // Два фильтра Баттерворта дают спад Side четвёртого порядка ниже 120 Гц.
-    const auto angle = 2.0 * pi * 120.0 / rate;
+    const auto angle = 2.0 * pi * bassCrossoverHz / rate;
     const auto cosine = std::cos(angle);
     const auto alpha = std::sin(angle) / std::sqrt(2.0);
     const auto a0 = 1.0 + alpha;
@@ -68,6 +68,51 @@ Frame crossfade(Frame dry, Frame wet, double mix) noexcept
     return { dry.left + mix * (wet.left - dry.left),
              dry.right + mix * (wet.right - dry.right) };
 }
+
+bool canPlan(const Measurement& measured) noexcept
+{
+    return measured.valid && std::isfinite(measured.loudness) && std::isfinite(measured.truePeak)
+        && std::isfinite(measured.crest) && std::isfinite(measured.width)
+        && std::isfinite(measured.correlation)
+        && std::all_of(measured.spectrum.begin(), measured.spectrum.end(),
+                       [](double db) { return std::isfinite(db); });
+}
+
+double learnedBaseline(const std::array<double, bandCount>& shape, int centre, double floor) noexcept
+{
+    // Устойчиво аппроксимируем окружение линейной моделью в полосах логарифмической частоты.
+    // Исключаем центр и соседей, чтобы предполагаемый резонанс не обучал собственную базовую линию.
+    auto offset = shape[static_cast<std::size_t>(centre)];
+    auto slope = 0.0;
+    for (int iteration = 0; iteration < 3; ++iteration)
+    {
+        double weight = 0.0, xSum = 0.0, ySum = 0.0, xxSum = 0.0, xySum = 0.0;
+        int observations = 0;
+        for (int delta = -6; delta <= 6; ++delta)
+        {
+            const auto band = centre + delta;
+            if (std::abs(delta) < 2 || band < 0 || band >= static_cast<int>(bandCount))
+                continue;
+            const auto value = shape[static_cast<std::size_t>(band)];
+            if (value < floor)
+                continue;
+            const auto x = static_cast<double>(delta);
+            const auto residual = std::abs(value - offset - slope * x);
+            const auto confidence = iteration == 0 ? 1.0 : std::min(1.0, 3.0 / std::max(3.0, residual));
+            const auto kernel = confidence * (1.0 - std::abs(x) / 7.0);
+            ++observations;
+            weight += kernel;
+            xSum += kernel * x; ySum += kernel * value;
+            xxSum += kernel * x * x; xySum += kernel * x * value;
+        }
+        const auto denominator = weight * xxSum - xSum * xSum;
+        if (observations < 4 || denominator < 1.0e-6)
+            return shape[static_cast<std::size_t>(centre)];
+        slope = std::clamp((weight * xySum - xSum * ySum) / denominator, -5.0, 5.0);
+        offset = (ySum - slope * xSum) / weight;
+    }
+    return offset;
+}
 }
 
 const Reference& reference(int index) noexcept
@@ -75,14 +120,21 @@ const Reference& reference(int index) noexcept
     return references[static_cast<std::size_t>(std::clamp(index, 0, 2))];
 }
 
+double Plan::outputTarget(double requested) const noexcept
+{
+    return std::min(requested, loudnessCeiling);
+}
+
+double Plan::makeupDb(double requested, double intensity) const noexcept
+{
+    return intensity * std::clamp(outputTarget(requested) - measuredLoudness - trim + estimatedLoss,
+                                  -24.0, 24.0);
+}
+
 Plan makePlan(const Measurement& measured, const Reference& target) noexcept
 {
     Plan plan;
-    if (!measured.valid || !std::isfinite(measured.loudness) || !std::isfinite(measured.truePeak)
-        || !std::isfinite(measured.crest) || !std::isfinite(measured.width)
-        || !std::isfinite(measured.correlation)
-        || !std::all_of(measured.spectrum.begin(), measured.spectrum.end(),
-                        [](double db) { return std::isfinite(db); }))
+    if (!canPlan(measured))
         return plan;
 
     const auto strongest = *std::max_element(measured.spectrum.begin(), measured.spectrum.end());
@@ -132,6 +184,83 @@ Plan makePlan(const Measurement& measured, const Reference& target) noexcept
     plan.measuredLoudness = measured.loudness;
     plan.estimatedLoss = std::clamp(excessCrest * 0.15
                        - std::accumulate(plan.eq.begin(), plan.eq.end(), 0.0) / eqFrequencies.size(), -3.0, 5.0);
+    plan.valid = true;
+    return plan;
+}
+
+Plan makeBeatPlan(const Measurement& measured) noexcept
+{
+    Plan plan;
+    if (!canPlan(measured))
+        return plan;
+
+    const auto& observed = measured.beat;
+    const auto hasTypicalShape = observed.spectralFrames >= 8
+        && std::all_of(observed.typicalSpectrum.begin(), observed.typicalSpectrum.end(),
+                       [](double db) { return std::isfinite(db); });
+    const auto& shape = hasTypicalShape ? observed.typicalSpectrum : measured.spectrum;
+    const auto spectralFloor = *std::max_element(shape.begin(), shape.end()) - 31.0;
+    std::array<double, bandCount> excess {};
+    for (std::size_t band = 0; band < bandCount; ++band)
+        if (shape[band] >= spectralFloor)
+            excess[band] = std::max(0.0, shape[band] - learnedBaseline(shape, static_cast<int>(band), spectralFloor) - 2.5);
+
+    // Корректируем только локальные пики. Суббас и общий наклон спектра остаются частью характера бита.
+    double weightedCut = 0.0, powerSum = 0.0, bassPower = 0.0;
+    const auto loudest = *std::max_element(measured.spectrum.begin(), measured.spectrum.end());
+    for (std::size_t band = 0; band < bandCount; ++band)
+    {
+        const auto power = toGain(2.0 * (measured.spectrum[band] - loudest));
+        powerSum += power;
+        if (bandFrequency(band) <= 160.0)
+            bassPower += power;
+    }
+    const auto lowShare = bassPower / std::max(1.0, powerSum);
+    for (std::size_t slot = 0; slot < eqFrequencies.size(); ++slot)
+    {
+        double localPeak = 0.0, localPower = 0.0;
+        const auto frequency = eqFrequencies[slot];
+        for (std::size_t band = 0; band < bandCount; ++band)
+        {
+            const auto spacing = std::abs(std::log2(bandFrequency(band) / frequency));
+            const auto weight = std::max(0.0, 1.0 - spacing / 0.55);
+            localPeak = std::max(localPeak, excess[band] * weight);
+            localPower += toGain(2.0 * (measured.spectrum[band] - loudest)) * weight;
+        }
+        const auto maxCut = frequency <= 160.0 ? 1.5 : 4.5;
+        plan.eq[slot] = -0.5 * std::round(2.0 * std::min(maxCut, 0.66 * localPeak));
+        weightedCut -= plan.eq[slot] * localPower;
+    }
+
+    const auto hasDynamics = observed.dynamicFrames >= 8 && std::isfinite(observed.crest50)
+        && std::isfinite(observed.crest90);
+    const auto typicalCrest = std::clamp(hasDynamics ? observed.crest50 : measured.crest, 0.0, 36.0);
+    const auto upperCrest = std::clamp(hasDynamics ? observed.crest90 : measured.crest, typicalCrest, 48.0);
+    const auto transientSpread = std::clamp(upperCrest - typicalCrest, 0.0, 18.0);
+    const auto compression = std::clamp(0.075 * (typicalCrest - 5.0) + 0.045 * transientSpread, 0.0, 1.65);
+    plan.trim = std::clamp(-5.0 - measured.truePeak, -12.0, 0.0);
+    plan.ratio = 1.0 + compression;
+    plan.threshold = std::clamp(measured.loudness + plan.trim + typicalCrest * 0.42, -50.0, -4.0);
+    plan.attackMs = std::clamp(11.0 + 1.1 * typicalCrest + 0.8 * transientSpread, 12.0, 43.0);
+    plan.releaseMs = std::clamp(77.0 + 115.0 * lowShare + 2.4 * typicalCrest, 80.0, 220.0);
+    if (measured.correlation > 0.15 && measured.width > 0.02)
+        plan.side = std::clamp((0.42 - measured.width) * (1.0 - 0.55 * lowShare) * 0.55, 0.0, 0.14);
+    plan.measuredLoudness = measured.loudness;
+    plan.estimatedLoss = std::clamp(weightedCut / std::max(1.0, powerSum) + 0.9 * compression, 0.0, 4.5);
+    // Отсутствие новых признаков в сохранённом банке сохраняет звучание прежнего плана.
+    if (observed.chainFeaturesValid)
+    {
+        const auto bassWeight = std::clamp((observed.bassEnergyShare - 0.03) / 0.12, 0.0, 1.0);
+        const auto sideRisk = std::clamp((observed.bassSideShare - 0.06) / 0.34, 0.0, 1.0);
+        plan.bassMono = bassWeight * sideRisk;
+        // При рискованном низе не расширяем стерео поверх коррекции фазы.
+        plan.side *= 1.0 - plan.bassMono;
+        // Сильные повторяющиеся атаки ограничивают усиление. Разовый пик учитывается мягче.
+        const auto peakDifference = std::max(0.0, measured.truePeak - observed.peak90);
+        const auto representativePeak = observed.peak90 + std::min(2.5, 0.4 * peakDifference);
+        const auto safeGain = limiterCeiling + 2.5 - representativePeak + plan.estimatedLoss;
+        plan.loudnessCeiling = std::clamp(measured.loudness + safeGain, -36.0, 0.0);
+    }
     plan.valid = true;
     return plan;
 }
@@ -204,8 +333,8 @@ void MasterDsp::prepare(double sampleRate, int channelCount)
     rate = sampleRate;
     channels = channelCount;
     limiter.prepare(rate);
-    attackCoeff = smoothingAmount(12.0, rate);
-    releaseCoeff = smoothingAmount(120.0, rate);
+    attackCoeff = smoothingAmount(appliedAttack, rate);
+    releaseCoeff = smoothingAmount(appliedRelease, rate);
     smoothing = smoothingAmount(20.0, rate);
     eqSmoothing = smoothingAmount(30.0, rate / eqInterval);
     reset();
@@ -238,24 +367,32 @@ void MasterDsp::configure(const Plan& plan, double target, double intensity, dou
     const auto nextRatio = 1.0 + (plan.ratio - 1.0) * amount;
     const auto nextSide = plan.side * amount;
     const auto nextMix = bypass || amount == 0.0 ? 0.0 : std::clamp(wet, 0.0, 1.0);
-    const auto nextBaseline = amount * std::clamp(target - plan.measuredLoudness - plan.trim
-                                                 + plan.estimatedLoss, -24.0, 24.0);
+    const auto effectiveTarget = plan.outputTarget(target);
+    const auto nextBaseline = plan.makeupDb(target, amount);
+    const auto nextMono = plan.bassMono * amount;
     const auto nextCalibration = nextMix >= 0.999 && amount >= 0.95;
+    if (plan.attackMs != appliedAttack || plan.releaseMs != appliedRelease)
+    {
+        appliedAttack = plan.attackMs;
+        appliedRelease = plan.releaseMs;
+        attackCoeff = smoothingAmount(appliedAttack, rate);
+        releaseCoeff = smoothingAmount(appliedRelease, rate);
+    }
     for (std::size_t band = 0; band < eqGoal.size(); ++band)
         eqGoal[band] = std::round(plan.eq[band] * amount * 2.0) * 0.5;
-    if (referenceInput != plan.measuredLoudness || targetLevel != target || eqGoal != oldEQ
-        || makeupBaseline != nextBaseline || ratioGoal != nextRatio || sideGoal != nextSide
+    if (referenceInput != plan.measuredLoudness || targetLevel != effectiveTarget || eqGoal != oldEQ
+        || makeupBaseline != nextBaseline || ratioGoal != nextRatio || sideGoal != nextSide || monoGoal != nextMono
         || calibrating != nextCalibration)
         calibration = measuredSeconds = 0.0;
     referenceInput = plan.measuredLoudness;
-    targetLevel = target;
+    targetLevel = effectiveTarget;
     makeupBaseline = nextBaseline;
     calibrating = nextCalibration;
     trimGoal = plan.trim * amount;
     thresholdGoal = plan.threshold;
     ratioGoal = nextRatio;
     sideGoal = nextSide;
-    monoGoal = amount;
+    monoGoal = nextMono;
     makeupGoal = makeupBaseline + calibration;
     mixGoal = nextMix;
     if (start)

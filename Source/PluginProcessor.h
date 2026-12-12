@@ -61,13 +61,14 @@ private:
     {
         automaster::Measurement measurement;
         int profile = 0;
+        automaster::Plan plan;
     };
 
     struct PublishedPlan
     {
         static constexpr auto eqCount = automaster::eqFrequencies.size();
         std::atomic<std::uint64_t> revision { 0 };
-        std::array<std::atomic<double>, eqCount + 7> values {};
+        std::array<std::atomic<double>, eqCount + 11> values {};
         void write(const automaster::Plan&) noexcept;
         void read(automaster::Plan&) const noexcept;
     };
@@ -80,6 +81,7 @@ private:
 
     juce::AudioProcessorValueTreeState parameters;
     std::atomic<float>* profileParam = nullptr;
+    std::atomic<float>* beatAiParam = nullptr;
     std::atomic<float>* durationParam = nullptr;
     std::atomic<float>* targetParam = nullptr;
     std::atomic<float>* intensityParam = nullptr;

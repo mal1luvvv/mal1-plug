@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(AutoMasterAssistant VERSION 0.2.0 LANGUAGES C CXX)
+project(AutoMasterAssistant VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,7 +46,7 @@ if(NOT juce_version MATCHES "^7\\.")
     message(FATAL_ERROR "JUCE 7.x is required. Detected: '${juce_version}'")
 endif()
 
-set(product_name "AutoMaster Assistant")
+set(product_name "MAL1 MASTER")
 set(processor_sources Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 
 function(configure_automaster_target target)

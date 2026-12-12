@@ -98,6 +98,8 @@ void checkAnalysis()
     check(stereo.valid && near(stereo.loudness, -20.0, 0.15), "stereo integrated LUFS");
     check(near(stereo.truePeak, -20.0, 0.03), "sine true peak");
     check(near(stereo.crest, 3.01, 0.04), "sine crest factor");
+    check(stereo.beat.spectralFrames > 100 && stereo.beat.dynamicFrames == 80
+          && near(stereo.beat.crest50, 3.0, 0.1), "beat model measures active frames and typical dynamics");
     check(near(stereo.correlation, 1.0, 0.001) && near(stereo.width, 0.0, 0.001),
           "centered stereo correlation and width");
     const auto strongest = std::max_element(stereo.spectrum.begin(), stereo.spectrum.end());
@@ -146,6 +148,140 @@ void checkPlans()
           "EQ is quantized to 0.5 dB and bounded to 6 dB");
     check(edm.eq != hipHop.eq && edm.ratio >= hipHop.ratio, "profiles produce different plans");
     check(!makePlan({}, reference(0)).valid, "silent capture produces no plan");
+}
+
+void checkBeatPlans()
+{
+    Measurement input;
+    input.valid = true;
+    input.loudness = -14.0;
+    input.truePeak = -2.0;
+    input.crest = 17.0; // Одинаковый общий crest не означает одинаковые ударные.
+    input.width = 0.28;
+    input.correlation = 0.7;
+    input.beat.spectralFrames = 100;
+    input.beat.dynamicFrames = 80;
+    input.beat.crest50 = 3.0;
+    input.beat.crest90 = 4.0;
+    for (std::size_t band = 0; band < bandCount; ++band)
+    {
+        input.spectrum[band] = -24.0 - 0.72 * static_cast<double>(band);
+        input.beat.typicalSpectrum[band] = -4.0 - 0.72 * static_cast<double>(band);
+    }
+    // Устойчивый резонанс около 250 Гц. Разовый пик около 2500 Гц виден только в среднем.
+    input.beat.typicalSpectrum[9] += 14.0;
+    input.spectrum[9] += 14.0;
+    input.spectrum[19] += 18.0;
+    const auto smooth = makeBeatPlan(input);
+
+    input.beat.typicalSpectrum[9] -= 14.0;
+    input.beat.typicalSpectrum[19] += 14.0;
+    input.beat.crest50 = 12.0;
+    input.beat.crest90 = 20.0;
+    const auto punchy = makeBeatPlan(input);
+    check(smooth.valid && punchy.valid && smooth.eq[4] <= -2.0 && punchy.eq[7] <= -2.0
+          && smooth.eq[7] == 0.0 && punchy.eq[4] == 0.0,
+          "Beat AI finds different persistent resonances and ignores a transient-only peak");
+    check(smooth.ratio < 1.15 && punchy.ratio > 1.5 && punchy.attackMs > smooth.attackMs,
+          "Beat AI derives compression and attack from measured dynamics");
+
+    input.correlation = -0.5;
+    check(makeBeatPlan(input).side == 0.0 && !makeBeatPlan({}).valid,
+          "Beat AI preserves phase-unsafe material and skips silence");
+}
+
+void checkAdaptiveChain()
+{
+    const auto capture = [](bool wideBass)
+    {
+        constexpr int rate = 48000;
+        Analyzer analyzer;
+        analyzer.prepare(rate, 2);
+        analyzer.start(8);
+        for (int frame = 0; frame < rate * 8; ++frame)
+        {
+            const auto time = static_cast<double>(frame) / rate;
+            const auto low = 0.1 * std::sin(2.0 * pi * 48.0 * time);
+            const auto high = 0.055 * std::sin(2.0 * pi * 2500.0 * time);
+            analyzer.process({ low + high, wideBass ? -low + high : low - high });
+        }
+        return analyzer.finish();
+    };
+    const auto clean = capture(false);
+    const auto phasey = capture(true);
+    const auto cleanPlan = makeBeatPlan(clean);
+    const auto phaseyPlan = makeBeatPlan(phasey);
+    check(clean.beat.chainFeaturesValid && phasey.beat.chainFeaturesValid
+          && clean.beat.bassSideShare < 0.02 && phasey.beat.bassSideShare > 0.95
+          && cleanPlan.bassMono == 0.0 && phaseyPlan.bassMono > 0.9,
+          "Beat AI enables bass centering for out-of-phase lows only");
+
+    MasterDsp dsp;
+    dsp.prepare(48000.0, 2);
+    const auto sideRms = [&](Plan plan)
+    {
+        dsp.reset();
+        plan.side = 0.0;
+        plan.ratio = 1.0;
+        plan.eq = {};
+        plan.trim = plan.estimatedLoss = 0.0;
+        dsp.configure(plan, plan.measuredLoudness, 1.0, 1.0, false);
+        double energy = 0.0;
+        for (int frame = 0; frame < 48000; ++frame)
+        {
+            const auto tone = 0.1 * std::sin(2.0 * pi * 48.0 * frame / 48000.0);
+            const auto output = dsp.process({ tone, -tone });
+            if (frame >= 24000)
+                energy += (output.left - output.right) * (output.left - output.right);
+        }
+        return std::sqrt(energy / 24000.0);
+    };
+    check(sideRms(phaseyPlan) < 0.1 * sideRms(cleanPlan),
+          "measured bass decision changes the render");
+
+    auto percussive = clean;
+    percussive.loudness = -20.0;
+    percussive.truePeak = -2.0;
+    percussive.beat.peak90 = -4.0;
+    const auto punchyPlan = makeBeatPlan(percussive);
+    percussive.beat.peak90 = -20.0;
+    const auto rarePeakPlan = makeBeatPlan(percussive);
+    check(punchyPlan.outputTarget(-9.0) < -12.0 && rarePeakPlan.outputTarget(-9.0) == -9.0
+          && punchyPlan.makeupDb(-9.0, 1.0) < rarePeakPlan.makeupDb(-9.0, 1.0)
+          && punchyPlan.outputTarget(-24.0) == -24.0,
+          "frequent attacks reduce boost, rare peaks and lower manual targets stay usable");
+    percussive.beat.chainFeaturesValid = false;
+    const auto legacy = makeBeatPlan(percussive);
+    check(legacy.bassMono == 1.0 && legacy.outputTarget(-9.0) == -9.0,
+          "saved legacy beat plans keep previous stereo and loudness behavior");
+}
+
+void checkAnalyzedBeats()
+{
+    const auto analyzeBeat = [](double resonance, bool punchy)
+    {
+        constexpr int rate = 48000;
+        Analyzer analyzer;
+        analyzer.prepare(rate, 2);
+        analyzer.start(8);
+        std::uint32_t noise = 43;
+        for (int frame = 0; frame < 8 * rate; ++frame)
+        {
+            noise = 1664525u * noise + 1013904223u;
+            const auto background = 0.07 * (static_cast<double>(noise >> 8) / 8388608.0 - 1.0);
+            const auto time = static_cast<double>(frame) / rate;
+            const auto pulse = punchy ? 0.22 * std::exp(-0.027 * (frame % (rate / 4)))
+                                                   * std::cos(2.0 * pi * 67.0 * time) : 0.0;
+            const auto dry = background + pulse + 0.049 * std::sin(2.0 * pi * resonance * time);
+            analyzer.process({ dry, 0.9 * dry });
+        }
+        return analyzer.finish();
+    };
+    const auto first = makeBeatPlan(analyzeBeat(250.0, false));
+    const auto second = makeBeatPlan(analyzeBeat(2500.0, true));
+    check(first.valid && second.valid && first.eq[4] < second.eq[4]
+          && second.eq[7] < first.eq[7] && second.ratio > first.ratio,
+          "real FFT captures produce different EQ and glue settings for two beats");
 }
 
 void checkProcessing()
@@ -288,5 +424,8 @@ int main()
 {
     checkAnalysis();
     checkPlans();
+    checkBeatPlans();
+    checkAdaptiveChain();
+    checkAnalyzedBeats();
     checkProcessing();
 }

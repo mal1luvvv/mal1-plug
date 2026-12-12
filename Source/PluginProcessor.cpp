@@ -20,6 +20,17 @@ juce::Identifier spectrumProperty(std::size_t band)
     return juce::Identifier("band" + juce::String(static_cast<int>(band)));
 }
 
+juce::Identifier typicalProperty(std::size_t band)
+{
+    return juce::Identifier("typical" + juce::String(static_cast<int>(band)));
+}
+
+automaster::Plan learnPlan(const Measurement& measured, int mode) noexcept
+{
+    return mode == automaster::beatAiMode ? automaster::makeBeatPlan(measured)
+                                         : automaster::makePlan(measured, automaster::reference(mode));
+}
+
 void saveMeasurement(juce::ValueTree& node, const Measurement& result)
 {
     node.setProperty("loudness", result.loudness, nullptr);
@@ -29,6 +40,19 @@ void saveMeasurement(juce::ValueTree& node, const Measurement& result)
     node.setProperty("width", result.width, nullptr);
     for (std::size_t band = 0; band < result.spectrum.size(); ++band)
         node.setProperty(spectrumProperty(band), result.spectrum[band], nullptr);
+    node.setProperty("spectralFrames", static_cast<int>(result.beat.spectralFrames), nullptr);
+    node.setProperty("dynamicFrames", static_cast<int>(result.beat.dynamicFrames), nullptr);
+    node.setProperty("crest50", result.beat.crest50, nullptr);
+    node.setProperty("crest90", result.beat.crest90, nullptr);
+    if (result.beat.chainFeaturesValid)
+    {
+        node.setProperty("peak90", result.beat.peak90, nullptr);
+        node.setProperty("bassEnergyShare", result.beat.bassEnergyShare, nullptr);
+        node.setProperty("bassSideShare", result.beat.bassSideShare, nullptr);
+    }
+    if (result.beat.spectralFrames > 0)
+        for (std::size_t band = 0; band < result.spectrum.size(); ++band)
+            node.setProperty(typicalProperty(band), result.beat.typicalSpectrum[band], nullptr);
 }
 
 Measurement restoreMeasurement(const juce::ValueTree& node)
@@ -48,6 +72,18 @@ Measurement restoreMeasurement(const juce::ValueTree& node)
     result.width = read("width", 0.0, 1.0, 0.0);
     for (std::size_t band = 0; band < result.spectrum.size(); ++band)
         result.spectrum[band] = read(spectrumProperty(band), automaster::meterFloor, 60.0, automaster::meterFloor);
+    if (node.hasProperty(typicalProperty(0)))
+        result.beat.spectralFrames = static_cast<std::uint32_t>(read("spectralFrames", 0.0, 100000.0, 0.0));
+    result.beat.dynamicFrames = static_cast<std::uint32_t>(read("dynamicFrames", 0.0, 300.0, 0.0));
+    result.beat.crest50 = read("crest50", 0.0, 48.0, 0.0);
+    result.beat.crest90 = read("crest90", 0.0, 48.0, 0.0);
+    result.beat.peak90 = read("peak90", -80.0, 24.0, automaster::meterFloor);
+    result.beat.bassEnergyShare = read("bassEnergyShare", 0.0, 1.0, 0.0);
+    result.beat.bassSideShare = read("bassSideShare", 0.0, 1.0, 0.0);
+    result.beat.chainFeaturesValid = result.beat.peak90 > automaster::meterFloor
+        && node.hasProperty("bassEnergyShare") && node.hasProperty("bassSideShare");
+    for (std::size_t band = 0; band < result.spectrum.size(); ++band)
+        result.beat.typicalSpectrum[band] = read(typicalProperty(band), -72.0, 0.0, -72.0);
     result.valid = result.loudness > -70.0
         && result.truePeak > automaster::meterFloor && node.hasProperty(spectrumProperty(0));
     return result;
@@ -61,6 +97,7 @@ AutoMasterAudioProcessor::AutoMasterAudioProcessor()
       parameters(*this, nullptr, "AutoMasterState", createLayout())
 {
     profileParam = parameters.getRawParameterValue("profile");
+    beatAiParam = parameters.getRawParameterValue("beatAi");
     durationParam = parameters.getRawParameterValue("duration");
     targetParam = parameters.getRawParameterValue("target");
     intensityParam = parameters.getRawParameterValue("intensity");
@@ -93,6 +130,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoMasterAudioProcessor::cr
         NormalisableRange<float>(0.0f, 100.0f, 1.0f), 100.0f));
     layout.add(std::make_unique<AudioParameterBool>(ParameterID { "bypass", 1 }, "Bypass", false));
     layout.add(std::make_unique<AudioParameterBool>(ParameterID { "bank", 1 }, "Compare B", false));
+    layout.add(std::make_unique<AudioParameterBool>(ParameterID { "beatAi", 1 }, "Beat AI", true));
+    layout.add(std::make_unique<AudioParameterBool>(ParameterID { "enRu", 1 }, "Russian interface", false));
     return layout;
 }
 
@@ -257,7 +296,8 @@ void AutoMasterAudioProcessor::requestAnalysis(bool apply)
     if (!analysisState.compare_exchange_strong(idle, 1))
         return;
     const auto time = std::clamp(static_cast<int>(durationParam->load()), 0, 2);
-    const auto profile = std::clamp(static_cast<int>(profileParam->load()), 0, 2);
+    const auto profile = beatAiParam->load() > 0.5f ? automaster::beatAiMode
+                                                   : std::clamp(static_cast<int>(profileParam->load()), 0, 2);
     const auto command = requestFlag | (apply ? applyFlag : 0) | (activeBank() << bankShift)
                        | (profile << profileShift) | (time << durationShift);
     position.store(0.0);
@@ -280,8 +320,8 @@ void AutoMasterAudioProcessor::timerCallback()
         {
             const auto bank = static_cast<std::size_t>((finishedTicket >> bankShift) & 1);
             const auto profile = (finishedTicket >> profileShift) & 3;
-            banks[bank] = { latest, profile };
-            published[bank].write(automaster::makePlan(latest, automaster::reference(profile)));
+            banks[bank] = { latest, profile, learnPlan(latest, profile) };
+            published[bank].write(banks[bank].plan);
             fixed = true;
         }
     }
@@ -305,7 +345,7 @@ AutoMasterAudioProcessor::Display AutoMasterAudioProcessor::display() const
     result.analyzed = analyzed;
     result.fixed = fixed;
     result.learnedProfile = bank.profile;
-    result.plan = automaster::makePlan(bank.measurement, automaster::reference(bank.profile));
+    result.plan = bank.plan;
     return result;
 }
 
@@ -317,7 +357,9 @@ void AutoMasterAudioProcessor::PublishedPlan::write(const automaster::Plan& plan
     for (std::size_t index = 0; index < eqCount; ++index)
         values[index].store(plan.eq[index]);
     const std::array fields { plan.trim, plan.threshold, plan.ratio, plan.side,
-                              plan.measuredLoudness, plan.estimatedLoss, plan.valid ? 1.0 : 0.0 };
+                              plan.measuredLoudness, plan.estimatedLoss, plan.attackMs, plan.releaseMs,
+                              plan.bassMono, plan.loudnessCeiling,
+                              plan.valid ? 1.0 : 0.0 };
     for (std::size_t index = 0; index < fields.size(); ++index)
         values[eqCount + index].store(fields[index]);
     revision.fetch_add(1);
@@ -337,7 +379,11 @@ void AutoMasterAudioProcessor::PublishedPlan::read(automaster::Plan& previous) c
     plan.side = values[eqCount + 3].load();
     plan.measuredLoudness = values[eqCount + 4].load();
     plan.estimatedLoss = values[eqCount + 5].load();
-    plan.valid = values[eqCount + 6].load() != 0.0;
+    plan.attackMs = values[eqCount + 6].load();
+    plan.releaseMs = values[eqCount + 7].load();
+    plan.bassMono = values[eqCount + 8].load();
+    plan.loudnessCeiling = values[eqCount + 9].load();
+    plan.valid = values[eqCount + 10].load() != 0.0;
     if (before == revision.load())
         previous = plan;
 }
@@ -346,6 +392,7 @@ void AutoMasterAudioProcessor::getStateInformation(juce::MemoryBlock& destinatio
 {
     const juce::ScopedLock lock(modelLock);
     auto state = parameters.copyState();
+    state.setProperty("mal1State", 1, nullptr);
     juce::ValueTree learned("Learned");
     for (std::size_t index = 0; index < banks.size(); ++index)
     {
@@ -375,12 +422,16 @@ void AutoMasterAudioProcessor::setStateInformation(const void* data, int length)
     const juce::ScopedLock lock(modelLock);
     modelRevision.fetch_add(1);
     parameters.replaceState(state);
+    // У старых FLP была только ручная настройка профиля. Сохраняем её при миграции.
+    if (!state.hasProperty("mal1State"))
+        parameters.getParameter("beatAi")->setValueNotifyingHost(0.0f);
     for (std::size_t index = 0; index < banks.size(); ++index)
     {
         const auto node = learned.getChildWithName(index == 0 ? "BankA" : "BankB");
-        const auto profile = std::clamp(static_cast<int>(node.getProperty("profile", 0)), 0, 2);
-        banks[index] = { restoreMeasurement(node), profile };
-        published[index].write(automaster::makePlan(banks[index].measurement, automaster::reference(profile)));
+        const auto profile = std::clamp(static_cast<int>(node.getProperty("profile", 0)), 0, automaster::beatAiMode);
+        const auto measured = restoreMeasurement(node);
+        banks[index] = { measured, profile, learnPlan(measured, profile) };
+        published[index].write(banks[index].plan);
     }
     latest = banks[static_cast<std::size_t>(activeBank())].measurement;
     analyzed = latest.valid;

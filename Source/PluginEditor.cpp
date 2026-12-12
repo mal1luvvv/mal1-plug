@@ -6,21 +6,23 @@
 
 namespace
 {
-const juce::Colour canvas { 0xff101619 };
-const juce::Colour surface { 0xff192226 };
-const juce::Colour well { 0xff121b1f };
-const juce::Colour field { 0xff222e33 };
-const juce::Colour rim { 0xff33434a };
-const juce::Colour grid { 0xff293a40 };
-const juce::Colour ink { 0xffeaf4f2 };
-const juce::Colour muted { 0xffa1b6bb };
-const juce::Colour mint { 0xff79e3ca };
-const juce::Colour mintDim { 0xff345c55 };
-const juce::Colour amber { 0xfff0ba7a };
+const juce::Colour canvas { 0xff15131c };
+const juce::Colour surface { 0xff201c2b };
+const juce::Colour well { 0xff171420 };
+const juce::Colour field { 0xff2b2538 };
+const juce::Colour rim { 0xff463d57 };
+const juce::Colour grid { 0xff342d43 };
+const juce::Colour ink { 0xfff5effd };
+const juce::Colour muted { 0xffbfb2d0 };
+const juce::Colour mint { 0xffc7b2ff };
+const juce::Colour mintDim { 0xff5a4580 };
+const juce::Colour amber { 0xfff4bc82 };
 const juce::Colour alert { 0xffffa694 };
 
 constexpr std::array<const char*, 3> levelTitles { "Input", "Output", "True peak" };
 constexpr std::array<const char*, 5> captureTitles { "Loudness", "Peak in", "Crest", "Correlation", "Width" };
+constexpr std::array<const char*, 3> levelTitlesRu { u8"Вход", u8"Выход", u8"Ист. пик" };
+constexpr std::array<const char*, 5> captureTitlesRu { u8"Громкость", u8"Пик входа", u8"Крест", u8"Корреляция", u8"Ширина" };
 constexpr std::array<const char*, 3> levelUnits { "LUFS-S", "LUFS-S", "dBTP" };
 constexpr std::array<const char*, 5> captureUnits { "LUFS-I", "dBTP", "dB", "", "%" };
 
@@ -67,12 +69,14 @@ juce::String signedDb(double db)
     return juce::String(db > 0.0 ? "+" : "") + juce::String(db, 1) + " dB";
 }
 
-juce::String frequencyText(double frequency)
+juce::String frequencyText(double frequency, bool russian)
 {
     if (frequency < 1000.0)
-        return juce::String(static_cast<int>(std::lround(frequency))) + " Hz";
+        return juce::String(static_cast<int>(std::lround(frequency)))
+             + juce::String::fromUTF8(russian ? u8" Гц" : " Hz");
     const auto khz = frequency / 1000.0;
-    return juce::String(khz, std::abs(khz - std::round(khz)) < 0.01 ? 0 : 1) + " kHz";
+    return juce::String(khz, std::abs(khz - std::round(khz)) < 0.01 ? 0 : 1)
+         + juce::String::fromUTF8(russian ? u8" кГц" : " kHz");
 }
 
 class DeskLook final : public juce::LookAndFeel_V4
@@ -120,7 +124,8 @@ public:
         const auto focused = button.hasKeyboardFocus(true);
         const auto hoveredFill = highlighted || down ? field : well;
         plate(graphics, bounds.toFloat(), hoveredFill, focused ? ink : rim, 8.0f);
-        if (button.getComponentID() == "compare")
+        const auto isLanguage = button.getComponentID() == "language";
+        if (button.getComponentID() == "compare" || isLanguage)
         {
             bounds.reduce(4, 4);
             auto a = bounds.removeFromLeft(bounds.getWidth() / 2);
@@ -128,17 +133,19 @@ public:
             bounds.removeFromLeft(2);
             graphics.setColour(mintDim);
             graphics.fillRoundedRectangle((selected ? bounds : a).toFloat(), 5.0f);
-            text(graphics, "A", a, selected ? muted : ink, font(14.0f, true), juce::Justification::centred);
-            text(graphics, "B", bounds, selected ? ink : muted, font(14.0f, true), juce::Justification::centred);
+            text(graphics, isLanguage ? "EN" : "A", a, selected ? muted : ink, font(13.0f, true), juce::Justification::centred);
+            text(graphics, isLanguage ? "RU" : "B", bounds, selected ? ink : muted, font(13.0f, true), juce::Justification::centred);
             return;
         }
 
         auto label = bounds.reduced(12, 0);
         auto indicator = label.removeFromLeft(13);
-        graphics.setColour(selected ? amber : mint);
+        const auto isAi = button.getComponentID() == "beat-ai";
+        const auto indicatorColour = isAi ? (selected ? mint : muted) : (selected ? amber : mint);
+        graphics.setColour(indicatorColour);
         graphics.fillEllipse(static_cast<float>(indicator.getX()), static_cast<float>(indicator.getCentreY()) - 3.0f,
                              6.0f, 6.0f);
-        text(graphics, "Bypass", label, selected ? amber : ink, font(13.5f, true));
+        text(graphics, button.getButtonText(), label, selected ? indicatorColour : ink, font(13.5f, true));
     }
 
     void drawComboBox(juce::Graphics& graphics, int width, int height, bool down,
@@ -217,7 +224,9 @@ AutoMasterEditor::AutoMasterEditor(AutoMasterAudioProcessor& processor)
       intensityBinding(owner.controls(), "intensity", intensity),
       mixBinding(owner.controls(), "mix", mix),
       bypassBinding(owner.controls(), "bypass", bypass),
-      compareBinding(owner.controls(), "bank", compare)
+      compareBinding(owner.controls(), "bank", compare),
+      beatAiBinding(owner.controls(), "beatAi", beatAi),
+      languageBinding(owner.controls(), "enRu", language)
 {
     setOpaque(true);
     setLookAndFeel(deskLook.get());
@@ -229,16 +238,16 @@ AutoMasterEditor::AutoMasterEditor(AutoMasterAudioProcessor& processor)
         label.setBorderSize(juce::BorderSize<int>());
         addAndMakeVisible(label);
     };
-    setupLabel(title, AUTOMASTER_PRODUCT_NAME, 29.0f, ink);
-    title.setFont(font(29.0f, true));
+    setupLabel(title, AUTOMASTER_PRODUCT_NAME, 32.0f, ink);
+    auto brandFont = font(32.0f, true);
+    brandFont.setExtraKerningFactor(0.06f);
+    title.setFont(brandFont);
     setupLabel(profileLabel, "Reference profile", 12.5f, muted);
     setupLabel(timeLabel, "Analysis time", 12.5f, muted);
     setupLabel(targetLabel, "Target LUFS", 13.5f, ink);
     setupLabel(intensityLabel, "Intensity %", 13.5f, ink);
     setupLabel(mixLabel, "Wet mix %", 13.5f, ink);
     setupLabel(status, {}, 12.5f, muted);
-    setupLabel(referenceLevel, {}, 12.0f, muted);
-    referenceLevel.setJustificationType(juce::Justification::centredRight);
     setupLabel(appliedProfile, {}, 12.0f, muted);
     appliedProfile.setJustificationType(juce::Justification::centredRight);
 
@@ -282,6 +291,7 @@ AutoMasterEditor::AutoMasterEditor(AutoMasterAudioProcessor& processor)
         component.setExplicitFocusOrder(++focusOrder);
         addAndMakeVisible(component);
     };
+    addControl(beatAi, "beat-ai", "Adapt mastering to the analyzed beat");
     addControl(profile, "profile", "Reference profile");
     addControl(duration, "duration", "Analysis time");
     addControl(target, "target", "Target loudness in LUFS");
@@ -291,10 +301,12 @@ AutoMasterEditor::AutoMasterEditor(AutoMasterAudioProcessor& processor)
     addControl(fix, "analyze-fix", "Analyze and apply mastering");
     addControl(compare, "compare", "Compare bank A or B");
     addControl(bypass, "bypass", "Bypass processing");
+    addControl(language, "language", "Switch between English and Russian");
     progressBar.setPercentageDisplay(false);
     addChildComponent(progressBar);
     analyze.onClick = [this] { owner.requestAnalysis(false); timerCallback(); };
     fix.onClick = [this] { owner.requestAnalysis(true); timerCallback(); };
+    language.onClick = [this] { updateLanguage(); timerCallback(); };
 
     changes.setMultiLine(true);
     changes.setReadOnly(true);
@@ -310,8 +322,51 @@ AutoMasterEditor::AutoMasterEditor(AutoMasterAudioProcessor& processor)
     setResizable(true, true);
     setResizeLimits(820, 610, 1440, 930);
     setSize(1012, 680);
+    updateLanguage();
     timerCallback();
     startTimerHz(15);
+}
+
+juce::String AutoMasterEditor::tr(const char* english, const char* russianText) const
+{
+    return juce::String::fromUTF8(russian ? russianText : english);
+}
+
+void AutoMasterEditor::updateLanguage()
+{
+    russian = language.getToggleState();
+    profileLabel.setText(tr("Manual profile", u8"Ручной профиль"), juce::dontSendNotification);
+    timeLabel.setText(tr("Analysis time", u8"Время анализа"), juce::dontSendNotification);
+    targetLabel.setText(tr("Target LUFS", u8"Цель LUFS"), juce::dontSendNotification);
+    intensityLabel.setText(tr("Intensity %", u8"Сила %"), juce::dontSendNotification);
+    mixLabel.setText(tr("Wet mix %", u8"Обработка %"), juce::dontSendNotification);
+    profile.setTitle(profileLabel.getText());
+    duration.setTitle(timeLabel.getText());
+    target.setTitle(targetLabel.getText());
+    intensity.setTitle(intensityLabel.getText());
+    mix.setTitle(mixLabel.getText());
+    profile.changeItemText(1, tr("Modern Pop", u8"Современный поп"));
+    profile.changeItemText(2, tr("EDM", u8"Электроника"));
+    profile.changeItemText(3, tr("Hip-Hop", u8"Хип-хоп"));
+    duration.changeItemText(1, tr("8 s", u8"8 с"));
+    duration.changeItemText(2, tr("15 s", u8"15 с"));
+    duration.changeItemText(3, tr("30 s", u8"30 с"));
+    analyze.setButtonText(tr("Analyze", u8"Анализ"));
+    fix.setButtonText(tr("Analyze & Fix", u8"Автомастеринг"));
+    beatAi.setButtonText(tr("Beat AI", u8"ИИ для бита"));
+    bypass.setButtonText(tr("Bypass", u8"Обход"));
+    analyze.setTitle(analyze.getButtonText());
+    fix.setTitle(fix.getButtonText());
+    beatAi.setTitle(beatAi.getButtonText());
+    bypass.setTitle(bypass.getButtonText());
+    compare.setTitle(tr("Compare banks A and B", u8"Сравнить банки A и B"));
+    language.setTitle(tr("Switch to Russian", u8"Переключить на английский"));
+    changes.setTitle(tr("Processing chain", u8"Цепочка обработки"));
+    for (std::size_t index = 0; index < levelTitles.size(); ++index)
+        levelValues[index].setTitle(tr(levelTitles[index], levelTitlesRu[index]));
+    for (std::size_t index = 0; index < captureTitles.size(); ++index)
+        measurementValues[index].setTitle(tr(captureTitles[index], captureTitlesRu[index]));
+    repaint();
 }
 
 AutoMasterEditor::~AutoMasterEditor()
@@ -325,6 +380,8 @@ void AutoMasterEditor::resized()
     auto content = getLocalBounds().reduced(22, 16);
     header = content.removeFromTop(50);
     auto headerControls = header.reduced(0, 7);
+    language.setBounds(headerControls.removeFromRight(76));
+    headerControls.removeFromRight(8);
     bypass.setBounds(headerControls.removeFromRight(96));
     headerControls.removeFromRight(8);
     compare.setBounds(headerControls.removeFromRight(90));
@@ -365,8 +422,8 @@ void AutoMasterEditor::resized()
     }
 
     auto controls = setupPanel.reduced(15, 13);
-    referenceLevel.setBounds(controls.removeFromTop(24).removeFromRight(126));
-    controls.removeFromTop(9);
+    beatAi.setBounds(controls.removeFromTop(28).removeFromRight(116));
+    controls.removeFromTop(5);
     auto pickers = controls.removeFromTop(51);
     auto timeBox = pickers.removeFromRight(99);
     pickers.removeFromRight(10);
@@ -415,8 +472,8 @@ void AutoMasterEditor::paint(juce::Graphics& graphics)
     for (const auto& bounds : { spectrumPanel, setupPanel, changesPanel })
         plate(graphics, bounds.toFloat(), surface, rim, 11.0f);
 
-    text(graphics, "Mastering controls", setupPanel.reduced(15, 13).withHeight(24), ink, font(17.0f, true));
-    text(graphics, "Applied changes", changesPanel.reduced(15, 13).withHeight(25), ink, font(17.0f, true));
+    text(graphics, tr("Mastering", u8"Мастеринг"), setupPanel.reduced(15, 13).withHeight(28), ink, font(17.0f, true));
+    text(graphics, tr("Processing chain", u8"Цепочка обработки"), changesPanel.reduced(15, 13).withHeight(25), ink, font(17.0f, true));
     drawSpectrum(graphics);
     drawLevels(graphics);
 }
@@ -426,14 +483,16 @@ void AutoMasterEditor::drawSpectrum(juce::Graphics& graphics) const
     auto heading = spectrumPanel.reduced(16).withHeight(23);
     auto guide = heading.removeFromRight(124);
     auto measured = heading.removeFromRight(69);
-    text(graphics, "Spectrum", heading.removeFromLeft(96), ink, font(19.0f, true));
-    text(graphics, "Relative dB", heading, muted, font(12.0f));
+    text(graphics, tr("Spectrum", u8"Спектр"), heading.removeFromLeft(96), ink, font(19.0f, true));
+    text(graphics, tr("Relative dB", u8"Отн. дБ"), heading, muted, font(12.0f));
     graphics.setColour(mint);
     graphics.fillEllipse(static_cast<float>(measured.getX()), static_cast<float>(measured.getCentreY()) - 3.0f, 6.0f, 6.0f);
-    text(graphics, "Input", measured.withTrimmedLeft(11), muted, font(12.0f));
+    text(graphics, tr("Input", u8"Вход"), measured.withTrimmedLeft(11), muted, font(12.0f));
     graphics.setColour(amber);
     graphics.drawHorizontalLine(guide.getCentreY(), static_cast<float>(guide.getX()), static_cast<float>(guide.getX() + 9));
-    text(graphics, "Profile tilt", guide.withTrimmedLeft(15), muted, font(12.0f));
+    const auto adaptive = beatAi.getToggleState();
+    text(graphics, adaptive ? tr("Typical beat", u8"Типичный спектр") : tr("Profile tilt", u8"Профиль"),
+         guide.withTrimmedLeft(15), muted, font(12.0f));
 
     plate(graphics, spectrumArea.toFloat(), well, rim);
     auto plot = spectrumArea.reduced(11, 12);
@@ -467,7 +526,7 @@ void AutoMasterEditor::drawSpectrum(juce::Graphics& graphics) const
         graphics.setColour(grid);
         graphics.drawVerticalLine(lineX, static_cast<float>(plot.getY()), static_cast<float>(plot.getBottom()));
         const auto left = std::clamp(lineX - 25, frequencies.getX(), frequencies.getRight() - 50);
-        text(graphics, frequencyText(automaster::bandFrequency(band)), frequencies.withX(left).withWidth(50),
+        text(graphics, frequencyText(automaster::bandFrequency(band), russian), frequencies.withX(left).withWidth(50),
              muted, font(11.5f), juce::Justification::centred);
     }
 
@@ -499,9 +558,18 @@ void AutoMasterEditor::drawSpectrum(juce::Graphics& graphics) const
         // Спектр и профиль показаны в относительных дБ от максимума каждой кривой.
         const auto tilt = automaster::reference(profile.getSelectedItemIndex()).tiltPerOctave;
         juce::Path profileCurve;
-        profileCurve.startNewSubPath(x(0), y(0.0));
-        for (std::size_t band = 1; band < spectrum.size(); ++band)
-            profileCurve.lineTo(x(band), y(tilt * std::log2(automaster::bandFrequency(band) / automaster::bandFrequency(0))));
+        const auto& captured = displayState.latest.beat;
+        if (!adaptive || captured.spectralFrames > 0)
+        {
+            const auto guideAt = [&](std::size_t band)
+            {
+                return adaptive ? captured.typicalSpectrum[band]
+                                : tilt * std::log2(automaster::bandFrequency(band) / automaster::bandFrequency(0));
+            };
+            profileCurve.startNewSubPath(x(0), y(guideAt(0)));
+            for (std::size_t band = 1; band < spectrum.size(); ++band)
+                profileCurve.lineTo(x(band), y(guideAt(band)));
+        }
         constexpr float dash[] { 5.0f, 4.0f };
         juce::Path dashed;
         juce::PathStrokeType(1.2f).createDashedStroke(dashed, profileCurve, dash, 2);
@@ -512,7 +580,7 @@ void AutoMasterEditor::drawSpectrum(juce::Graphics& graphics) const
     {
         auto hint = plot.withSizeKeepingCentre(std::min(266, plot.getWidth() - 16), 39);
         plate(graphics, hint.toFloat(), surface, rim, 6.0f);
-        text(graphics, "Spectrum appears after analysis", hint.reduced(9, 0), muted, font(14.0f),
+        text(graphics, tr("Spectrum appears after analysis", u8"Спектр появится после анализа"), hint.reduced(9, 0), muted, font(14.0f),
              juce::Justification::centred);
     }
 
@@ -526,7 +594,7 @@ void AutoMasterEditor::drawSpectrum(juce::Graphics& graphics) const
             graphics.setColour(rim);
             graphics.drawVerticalLine(cell.getX(), static_cast<float>(cell.getY() + 5), static_cast<float>(cell.getBottom() - 6));
         }
-        text(graphics, captureTitles[index], cell.reduced(8, 4).withHeight(16), muted, font(12.0f));
+        text(graphics, tr(captureTitles[index], captureTitlesRu[index]), cell.reduced(8, 4).withHeight(16), muted, font(12.0f));
     }
 }
 
@@ -540,7 +608,7 @@ void AutoMasterEditor::drawLevels(juce::Graphics& graphics) const
         auto interior = bounds.reduced(12, 10);
         auto legend = interior.removeFromTop(18);
         auto units = legend.removeFromRight(50);
-        text(graphics, levelTitles[index], legend, ink, font(14.0f, true));
+        text(graphics, tr(levelTitles[index], levelTitlesRu[index]), legend, ink, font(14.0f, true));
         text(graphics, levelUnits[index], units, muted, numberFont(10.5f), juce::Justification::centredRight);
 
         const auto meter = interior.removeFromBottom(6);
@@ -566,72 +634,86 @@ juce::String AutoMasterEditor::changeList(const AutoMasterAudioProcessor::Displa
 {
     const auto& plan = snapshot.plan;
     if (!plan.valid)
-        return "Choose Analyze & Fix to apply settings\nto this bank.";
+        return tr("Run Analyze & Fix to apply settings to this bank.",
+                  u8"Запусти автомастеринг, чтобы применить обработку к этому банку.");
 
     const auto amount = intensity.getValue() * 0.01;
-    const auto makeup = amount * std::clamp(target.getValue() - plan.measuredLoudness - plan.trim
-                                            + plan.estimatedLoss, -24.0, 24.0);
-    juce::String list;
-    list << "Input trim   " << signedDb(plan.trim * amount) << "\n"
-         << "Glue         " << juce::String(1.0 + (plan.ratio - 1.0) * amount, 2) << ":1  /  "
-         << level(plan.threshold, "dBFS") << "\n"
-         << "Stereo Side  +" << juce::String(plan.side * amount * 100.0, 0) << "%\n"
-         << "Limiter      " << level(automaster::limiterCeiling, "dBTP") << "\n"
-         << "Auto makeup  " << signedDb(makeup + snapshot.makeupCorrection) << "\n";
+    if (amount == 0.0 || mix.getValue() == 0.0 || bypass.getToggleState())
+        return tr("Processing paused. This bank keeps its settings.",
+                  u8"Обработка на паузе. Настройки банка сохранены.");
 
-    bool hasEQ = false;
+    const auto targetValue = target.getValue();
+    const auto effective = plan.outputTarget(targetValue);
+    const auto makeup = plan.makeupDb(targetValue, amount) + snapshot.makeupCorrection;
+    juce::String list;
+    if (effective < targetValue - 0.05)
+        list << tr("Target for dynamics   ", u8"Цель по динамике  ") << level(effective, "LUFS") << "\n";
+    if (std::abs(plan.trim * amount) >= 0.05)
+        list << tr("Input trim   ", u8"Вход         ") << signedDb(plan.trim * amount) << "\n";
     for (std::size_t band = 0; band < plan.eq.size(); ++band)
     {
         const auto gain = std::round(plan.eq[band] * amount * 2.0) * 0.5;
         if (gain != 0.0)
-        {
-            list << "EQ " << frequencyText(automaster::eqFrequencies[band]).paddedRight(' ', 10)
+            list << "EQ " << frequencyText(automaster::eqFrequencies[band], russian).paddedRight(' ', 10)
                  << signedDb(gain) << "\n";
-            hasEQ = true;
-        }
     }
-    if (!hasEQ)
-        list << "EQ           Flat";
+    if (plan.ratio > 1.0)
+    {
+        list << tr("Compression  ", u8"Компрессор   ") << juce::String(1.0 + (plan.ratio - 1.0) * amount, 2)
+             << ":1 / " << level(plan.threshold, "dBFS") << "\n";
+        if (snapshot.learnedProfile == automaster::beatAiMode)
+            list << tr("Attack/release ", u8"Атака/восст.   ") << juce::String(plan.attackMs, 0) << " / "
+                 << juce::String(plan.releaseMs, 0) << tr(" ms\n", u8" мс\n");
+    }
+    if (plan.bassMono * amount >= 0.005)
+        list << tr("Bass centering ", u8"Бас в центр  ") << juce::String(plan.bassMono * amount * 100.0, 0) << "%\n";
+    if (plan.side * amount >= 0.005)
+        list << tr("Stereo Side  +", u8"Ширина Side  +") << juce::String(plan.side * amount * 100.0, 0) << "%\n";
+    if (std::abs(makeup) >= 0.05)
+        list << tr("Auto makeup  ", u8"Выход        ") << signedDb(makeup) << "\n";
+    list << tr("Peak guard   ", u8"Защита пиков ") << level(automaster::limiterCeiling, "dBTP");
     return list;
 }
 
 void AutoMasterEditor::timerCallback()
 {
     displayState = owner.display();
+    if (russian != language.getToggleState())
+        updateLanguage();
     progress = displayState.busy ? displayState.progress : 0.0;
     progressBar.setVisible(displayState.busy);
     analyze.setEnabled(!displayState.busy);
     fix.setEnabled(!displayState.busy);
     const auto bank = displayState.bank == 0 ? juce::String("A") : juce::String("B");
-    compare.setButtonText("Bank " + bank);
-    const auto selected = profile.getSelectedItemIndex();
-    referenceLevel.setText("Ref  " + level(automaster::reference(selected).loudness, "LUFS"),
-                           juce::dontSendNotification);
-    appliedProfile.setText(displayState.plan.valid ? automaster::reference(displayState.learnedProfile).name
-                                                   : "Bank " + bank,
-                           juce::dontSendNotification);
+    compare.setButtonText(tr("Bank ", u8"Банк ") + bank);
+    profile.setEnabled(!beatAi.getToggleState());
+    auto applied = tr("Bank ", u8"Банк ") + bank;
+    if (displayState.plan.valid)
+        applied = displayState.learnedProfile == automaster::beatAiMode ? beatAi.getButtonText()
+                 : profile.getItemText(displayState.learnedProfile);
+    appliedProfile.setText(applied, juce::dontSendNotification);
 
     juce::String message;
     auto messageColour = muted;
     if (displayState.busy)
-        message = "Analyzing input  " + juce::String(100.0 * progress, 0) + "%";
+        message = tr("Listening  ", u8"Слушаю бит  ") + juce::String(100.0 * progress, 0) + "%";
     else if (displayState.analyzed && !displayState.latest.valid)
     {
-        message = "No audio captured. Play the mix and retry.";
+        message = tr("No audio. Play the beat and try again.", u8"Нет сигнала. Включи бит и повтори.");
         messageColour = amber;
     }
     else if (bypass.getToggleState())
     {
-        message = "Bypass is on";
+        message = tr("Bypass is on", u8"Обход включён");
         messageColour = amber;
     }
     else if (displayState.fixed && displayState.plan.valid)
     {
-        message = "Mastering applied to Bank " + bank;
+        message = tr("Processing applied to Bank ", u8"Обработка применена к банку ") + bank;
         messageColour = mint;
     }
     else
-        message = "Play the mix, then analyze.";
+        message = tr("Play the beat, then analyze.", u8"Включи бит и нажми «Анализ».");
     status.setColour(juce::Label::textColourId, messageColour);
     status.setText(message, juce::dontSendNotification);
 

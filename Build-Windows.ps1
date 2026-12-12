@@ -31,7 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)." }
 function Get-Vst3Module {
     param([string]$Artifact)
     if (Test-Path -LiteralPath $Artifact -PathType Leaf) { return $Artifact }
-    return (Join-Path $Artifact 'Contents\x86_64-win\AutoMaster Assistant.vst3')
+    return (Join-Path (Join-Path $Artifact 'Contents\x86_64-win') ([IO.Path]::GetFileName($Artifact)))
 }
 
 function Confirm-X64Module {
@@ -54,9 +54,9 @@ function Confirm-X64Module {
     }
 }
 
-$bundleName = 'AutoMaster Assistant.vst3'
+$bundleName = 'MAL1 MASTER.vst3'
 $built = (Resolve-Path -LiteralPath (Join-Path $buildPath "AutoMasterAssistant_artefacts\Release\VST3\$bundleName")).Path
-$standalone = (Resolve-Path -LiteralPath (Join-Path $buildPath 'AutoMasterAssistant_artefacts\Release\Standalone\AutoMaster Assistant.exe')).Path
+$standalone = (Resolve-Path -LiteralPath (Join-Path $buildPath 'AutoMasterAssistant_artefacts\Release\Standalone\MAL1 MASTER.exe')).Path
 $module = Get-Vst3Module $built
 Confirm-X64Module $module
 Confirm-X64Module $standalone
